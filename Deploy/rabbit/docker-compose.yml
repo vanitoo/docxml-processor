@@ -1,3 +1,4 @@
+services:
   rabbitmq:
     image: rabbitmq:3.11.13-management
     hostname: 3DPortal
