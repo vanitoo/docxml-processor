@@ -40,7 +40,14 @@ Registry — хранилище слоёв и манифестов Docker, не 
 
 ### Jenkins
 
-В master имеется Jenkinsfile, но готового Deploy/jenkins нет. Используйте существующий Jenkins или настройте его отдельно. Агенту нужны Git, Docker CLI, доступ к Docker daemon и Registry, credentialsId github-creds для checkout. Настройте pipeline и при необходимости webhook или polling для автоматического запуска после push. Проверьте, что checkout получает master: текущий Jenkinsfile явно не задаёт ветку.
+Готовая конфигурация находится в Deploy/jenkins: Dockerfile, plugins.txt, docker-compose.yml и casc_configs/jenkins.yaml. Скопируйте папку в /srv/jenkins. Перед запуском замените встроенные пароли на безопасные значения, проверьте URL репозитория в JCasC (сейчас указан document-xml-processor.git вместо docxml-processor.git), задайте GH_USER и GH_PAT через окружение или защищённый локальный .env. Не коммитьте секреты.
+
+```bash
+cd /srv/jenkins
+docker compose up -d --build
+```
+
+Jenkins UI доступен на порту 8090, агентский порт 50000. JCasC создаёт job build-and-push-net для master. Автоматический триггер push не задан: настройте webhook/polling либо запускайте job вручную. Вложенный checkout в Jenkinsfile также не задаёт ветку явно — проверьте её. Compose запускает Jenkins от root и монтирует Docker socket и /usr/bin/docker: это даёт практически полный доступ к хосту, поэтому используйте выделенный доверенный сервер и ограничьте сетевой доступ.
 
 Jenkins читает VERSION, последовательно собирает четыре Dockerfile и отправляет образы в 192.168.12.104:5050 с тегами VERSION и latest. Jenkinsfile не запускает тесты и не развёртывает приложение. Альтернатива — BuildAndPublish.cmd из корня репозитория на Windows с Docker; он публикует в тот же Registry без Jenkins.
 
