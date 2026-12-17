@@ -20,7 +20,10 @@ tag="v$version"
 if git show-ref --verify --quiet "refs/tags/$tag"; then die "Tag already exists"; fi
 read -r -p "Publish $tag to origin/master? [y/N] " answer
 [[ $answer == y || $answer == Y ]] || exit 0
-for project in */*.Tests.csproj; do
+shopt -s nullglob
+projects=( */*.Tests.csproj )
+(( ${#projects[@]} > 0 )) || die "No test projects found"
+for project in "${projects[@]}"; do
   dotnet test "$project" -c Release
 done
 [[ -z $(git status --porcelain) ]] || die "Tests changed working tree"
