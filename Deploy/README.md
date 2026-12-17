@@ -1,171 +1,73 @@
-# Руководство по развертыванию Document XML Processor
+# Развёртывание Document XML Processor
 
-Это руководство описывает процесс развертывания системы обработки XML документов на сервере.
+Основной вариант — GitHub Actions + GHCR. Локальный Jenkins + Registry сохранён как legacy. Инструкция выпуска версии: [README](../README.md).
 
-## Общая подготовка
+## 1. GitHub (основной)
 
-1. Скопируйте всю папку `Deploy/` на сервер в `/srv/`:
-   ```bash
-   sudo cp -r Deploy/* /srv/
-   ```
+На сервере нужны Docker Engine, Compose v2, доступ к GHCR, PostgreSQL и RabbitMQ. Для приватных образов выполните docker login ghcr.io с токеном, имеющим право чтения пакетов. Не храните токен в репозитории.
 
-2. Убедитесь, что Docker и docker-compose установлены на сервере.
+При первой установке из локальной копии репозитория скопируйте Deploy/xslt_processor_git в /srv/xslt_processor_git. Проверьте конфигурацию подключений и создайте каталог Data с подходящими правами. При обновлении существующей установки не перезаписывайте Data или локальные настройки.
 
-3. Создайте необходимые директории для volumes:
-   ```bash
-   sudo mkdir -p /docker-data/registry /docker-data/certs
-   ```
-
-## Развертывание компонентов
-
-### 1. Docker Registry (приватный реестр образов)
-
-Локальный Docker Registry для хранения образов приложений.
-
-**Расположение:** `/srv/registry/`
-
-**SSL сертификаты:**
-- Генерация самоподписанного сертификата:
-  ```bash
-  cd /srv/registry
-  openssl req -newkey rsa:4096 -nodes -sha256 -keyout domain.key -x509 -days 365 -out domain.crt -config openssl.cnf
-  sudo cp domain.crt /docker-data/certs/
-  sudo cp domain.key /docker-data/certs/
-  ```
-
-**Запуск:**
 ```bash
+cd /srv/xslt_processor_git
+chmod +x update.sh version.sh
+./update.sh
+# Ctrl+C завершает просмотр логов
+./version.sh
+docker compose ps
+```
+
+Четыре образа скачиваются из ghcr.io/vanitoo/docxml-processor с тегом latest. Cleaner собирается локально из Dockerfile.cleaner. API: порт 5000 хоста → 8080 контейнера. Data смонтирован в API и cleaner. Jenkins и локальный Registry не требуются.
+
+Если version.sh отсутствует на ранее установленном сервере, скопируйте его из Deploy/xslt_processor_git актуального master. Скрипт не изменяет контейнеры.
+
+## 2. Legacy: локальный Registry + Jenkins
+
+### Registry
+
+Deploy/registry/docker-compose.yml запускает registry:2 с HTTPS на порту 5050. Данные хранятся в /docker-data/registry, сертификаты в /docker-data/certs.
+
+Скопируйте Deploy/registry в /srv/registry. Подготовьте TLS-сертификат с SAN для используемого имени/IP, файлы domain.crt и domain.key в /docker-data/certs. На всех Docker-хостах, которые обращаются к Registry, настройте доверие к CA (для самоподписанного сертификата — к самому сертификату), например через /etc/docker/certs.d/192.168.12.104:5050/ca.crt. Ограничьте доступ firewall: текущий Compose не задаёт аутентификацию.
+
+```bash
+sudo mkdir -p /docker-data/registry /docker-data/certs
 cd /srv/registry
-docker-compose up -d
+docker compose up -d
+curl --cacert /docker-data/certs/domain.crt https://192.168.12.104:5050/v2/
 ```
 
-Registry будет доступен на порту 5050 с HTTPS.
+Registry — хранилище слоёв и манифестов Docker, не сборочный сервер.
 
-### 2. RabbitMQ (брокер сообщений)
+### Jenkins
 
-Сервис очередей для асинхронной обработки сообщений между компонентами.
+В master имеется Jenkinsfile, но готового Deploy/jenkins нет. Используйте существующий Jenkins или настройте его отдельно. Агенту нужны Git, Docker CLI, доступ к Docker daemon и Registry, credentialsId github-creds для checkout. Настройте pipeline и при необходимости webhook или polling для автоматического запуска после push. Проверьте, что checkout получает master: текущий Jenkinsfile явно не задаёт ветку.
 
-**Расположение:** `/srv/rabbit/`
+Jenkins читает VERSION, последовательно собирает четыре Dockerfile и отправляет образы в 192.168.12.104:5050 с тегами VERSION и latest. Jenkinsfile не запускает тесты и не развёртывает приложение. Альтернатива — BuildAndPublish.cmd из корня репозитория на Windows с Docker; он публикует в тот же Registry без Jenkins.
 
-**Примечание:** Docker-compose файл для RabbitMQ не найден в папке. Возможно, он находится в другом месте или создается отдельно. Используйте стандартную конфигурацию RabbitMQ.
+### Запуск legacy приложения
 
-**Пример docker-compose.yml для RabbitMQ:**
-```yaml
-version: '3.8'
-services:
-  rabbitmq:
-    image: rabbitmq:3-management
-    container_name: docxml-processor-rabbitmq
-    environment:
-      RABBITMQ_DEFAULT_USER: user
-      RABBITMQ_DEFAULT_PASS: password
-    volumes:
-      - rabbitmq_data:/var/lib/rabbitmq
-    ports:
-      - "5672:5672"
-      - "15672:15672"
-    restart: unless-stopped
-volumes:
-  rabbitmq_data:
-```
+Скопируйте Deploy/xslt_processor_local в /srv/xslt_processor_local. Проверьте подключение к Registry, PostgreSQL и RabbitMQ, каталог Data и конфигурацию API. В legacy Compose задан порт 5000:80, в новом 5000:8080; проверьте фактический порт приложения перед запуском.
 
-**Запуск:**
 ```bash
-cd /srv/rabbit
-docker-compose up -d
+cd /srv/xslt_processor_local
+chmod +x update.sh
+./update.sh
 ```
 
-Management UI доступен на порту 15672.
+Не запускайте local и git одновременно на одном хосте: совпадают имена контейнеров и порт 5000. Не удаляйте Data при смене способа публикации. Используйте резервную копию и согласованный перенос данных.
 
-### 3. Jenkins (CI/CD сервер)
+## 3. RabbitMQ и PostgreSQL
 
-Сервер для автоматизированной сборки и развертывания приложений.
+RabbitMQ Compose находится в Deploy/rabbit. PostgreSQL и RabbitMQ могут работать отдельно от приложения. Проверьте адреса и параметры в appsettings.json; используйте отдельные тестовые экземпляры при проверке релизов. Не публикуйте секреты.
 
-**Расположение:** `/srv/jenkins/`
+## 4. Диагностика
 
-**Конфигурация:**
-- Dockerfile: Собирает Jenkins с Docker и необходимыми плагинами
-- plugins.txt: Список плагинов
-- casc_configs/jenkins.yaml: Конфигурация Jenkins as Code (JCasC)
-- jenkins_home/: Готовый home-директорий с настройками и job'ами
-
-**Переменные окружения для JCasC:**
 ```bash
-export GH_USER=your_github_username
-export GH_PAT=your_github_personal_access_token
-# export REG_USER=registry_username (если нужен)
-# export REG_PASS=registry_password (если нужен)
+docker compose ps
+docker compose logs --tail=100
+docker compose logs -f api_processor
 ```
 
-**Пример docker-compose.yml для Jenkins:**
-```yaml
-version: '3.8'
-services:
-  jenkins:
-    build: .
-    container_name: docxml-processor-jenkins
-    ports:
-      - "8080:8080"
-      - "50000:50000"
-    volumes:
-      - ./jenkins_home:/var/jenkins_home
-      - /var/run/docker.sock:/var/run/docker.sock
-    environment:
-      - CASC_JENKINS_CONFIG=/var/jenkins_home/casc_configs/jenkins.yaml
-      - GH_USER=${GH_USER}
-      - GH_PAT=${GH_PAT}
-    restart: unless-stopped
-```
+update.sh в обеих схемах выполняет pull, up -d, logs -f, затем docker ps. Он не проверяет совпадение версий до запуска. В GitHub-варианте используйте version.sh после обновления. При ошибке сборки не обновляйте сервер до проверки всех четырёх образов.
 
-**Запуск:**
-```bash
-cd /srv/jenkins
-docker-compose up -d
-```
-
-Jenkins будет доступен на порту 8080. Начальный пароль admin/admin.
-
-**Job:** Автоматически создан job `build-and-push-net` для сборки проекта из GitHub.
-
-### 4. XSLT Processor (дополнительные скрипты)
-
-Скрипты для обслуживания XSLT Processor сервиса.
-
-**Расположение:** `/srv/xslt_processor/`
-
-**Скрипты:**
-- `clean.sh`: Очистка временных файлов
-- `copy_shema_in_images.sh`: Копирование схем в запущенный контейнер
-
-**Использование:**
-```bash
-cd /srv/xslt_processor
-# Копирование схем в контейнер
-./copy_shema_in_images.sh
-```
-
-## Порядок развертывания
-
-1. Registry
-2. RabbitMQ
-3. Jenkins
-4. Основное приложение (используя Jenkins pipeline)
-
-## Мониторинг и поддержка
-
-- **Registry:** `https://localhost:5050` (с сертификатом)
-- **RabbitMQ Management:** `http://localhost:15672` (user/password)
-- **Jenkins:** `http://localhost:8080` (admin/admin)
-
-## Безопасность
-
-- Измените стандартные пароли в конфигурациях
-- Настройте firewall для ограничения доступа к портам
-- Используйте HTTPS для production deployment
-- Регулярно обновляйте образы и зависимости
-
-## Troubleshooting
-
-- Логи контейнеров: `docker logs <container_name>`
-- Перезапуск сервисов: Используйте скрипты `docker_compose_restart.sh` в каждой папке
-- Остановка: `docker_compose_down.sh`
+Скрипты docker_compose_restart.sh и docker_compose_down.sh предназначены для перезапуска и остановки. Не используйте удаление volumes без резервной копии.
